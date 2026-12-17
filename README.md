@@ -2,7 +2,7 @@
 
 B 站视频评论导出：把视频链接或 BV 号交给 `bili_comments.py`，评论（加 `--replies` 连楼中楼回复一起）存成 Excel 能直接打开的 CSV，要的话再存一份 JSON。**不用登录 B 站，不用 Cookie，不用开浏览器**，一个 Python 文件、只用标准库。按页付费：一页最多 20 条，每页 $0.002（2026-12-16 的价目，脚本每次运行前会读现价），**导出 1,000 条评论大约 $0.10**；出错和超时不收费。数据来自 [DataXAPI](https://dataxapi.com/zh/?ref=gh-bilibili-comments-export) 的接口。
 
-[注册领 Key（可免费试用）](https://dataxapi.com/zh/signin/?ref=gh-bilibili-comments-export&button=gh-bilibili-comments-export) · [评论接口说明](https://dataxapi.com/zh/apis/bilibili/videos/comments/list/?ref=gh-bilibili-comments-export) · [回复接口说明](https://dataxapi.com/zh/apis/bilibili/comments/replies/list/?ref=gh-bilibili-comments-export) · [English](#english)
+[不装也能用：网页版免费试导](https://dataxapi.com/zh/tools/bilibili-comment-export/?ref=gh-bilibili-comments-export) · [注册领 Key（可免费试用）](https://dataxapi.com/zh/signin/?ref=gh-bilibili-comments-export&button=gh-bilibili-comments-export) · [评论接口说明](https://dataxapi.com/zh/apis/bilibili/videos/comments/list/?ref=gh-bilibili-comments-export) · [回复接口说明](https://dataxapi.com/zh/apis/bilibili/comments/replies/list/?ref=gh-bilibili-comments-export) · [English](#english)
 
 ## 安装
 
@@ -130,7 +130,7 @@ git clone https://github.com/data-x-api/bilibili-comments-export && cd bilibili-
 python3 bili_comments.py https://www.bilibili.com/video/BV1ECeJ65EZS --pages 20 --replies --json
 ```
 
-Without a key it prints how many pages it would fetch, the most it could cost and where to get a key, and calls nothing. Columns: video BV, `comment`/`reply`, ID, what it replies to, time (Beijing and UTC), commenter name, ID and level, text, likes, reply count. [Get a key (free trial)](https://dataxapi.com/signin/?ref=gh-bilibili-comments-export&button=gh-bilibili-comments-export) · [Endpoint docs](https://dataxapi.com/apis/bilibili/videos/comments/list/?ref=gh-bilibili-comments-export)
+Without a key it prints how many pages it would fetch, the most it could cost and where to get a key, and calls nothing. Columns: video BV, `comment`/`reply`, ID, what it replies to, time (Beijing and UTC), commenter name, ID and level, text, likes, reply count. [Try it in the browser, no install](https://dataxapi.com/tools/bilibili-comment-export/?ref=gh-bilibili-comments-export) · [Get a key (free trial)](https://dataxapi.com/signin/?ref=gh-bilibili-comments-export&button=gh-bilibili-comments-export) · [Endpoint docs](https://dataxapi.com/apis/bilibili/videos/comments/list/?ref=gh-bilibili-comments-export)
 
 ## 说明
 
