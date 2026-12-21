@@ -17,6 +17,7 @@ import csv
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 import uuid
@@ -73,7 +74,71 @@ def price_of(capability: str) -> tuple[Decimal, bool]:
         return FALLBACK_PRICE, False
 
 
+class Journal:
+    """Persist each page and reserve its maximum cost before sending the request."""
+
+    def __init__(self, folder, inputs, limit):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / ".pages.sqlite3"
+        self.db = sqlite3.connect(path)
+        self.limit = limit
+        signature = json.dumps(inputs, sort_keys=True, default=str)
+        with self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS job (id INTEGER PRIMARY KEY, inputs TEXT)")
+            self.db.execute("INSERT OR IGNORE INTO job VALUES (1, ?)", (signature,))
+            self.db.execute("""CREATE TABLE IF NOT EXISTS pages
+                (request TEXT PRIMARY KEY, token TEXT, created REAL, cost TEXT, response TEXT)""")
+        if self.db.execute("SELECT inputs FROM job").fetchone()[0] != signature:
+            self.db.close()
+            raise Stop("Different task or inputs. Use a new --out directory.")
+        self.used = set()
+
+    @property
+    def total(self):
+        return sum((Decimal(r[0]) for r in self.db.execute("SELECT cost FROM pages")), Decimal(0))
+
+    def start(self, capability, params, price):
+        request = json.dumps([capability, params], sort_keys=True)
+        if request in self.used:
+            raise Stop("Repeated request or cursor. Stopped to prevent a loop.")
+        self.used.add(request)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            saved = self.db.execute("SELECT token, created, cost, response FROM pages WHERE request=?",
+                                    (request,)).fetchone()
+            if saved and saved[3] is not None:
+                return request, None, json.loads(saved[3])
+            if saved and time.time() - saved[1] > 23 * 3600:
+                raise Stop("Unconfirmed request older than 23h. Check usage before starting a new run.")
+            reserve = max(price, Decimal(saved[2])) if saved else price
+            if self.total + reserve - (Decimal(saved[2]) if saved else 0) > self.limit:
+                raise Stop("Reached --max-spend. Raise the cumulative limit to continue.")
+            token = saved[0] if saved else str(uuid.uuid4())
+            self.db.execute("INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, NULL)",
+                            (request, token, saved[1] if saved else time.time(), str(reserve)))
+        return request, token, None
+
+    def finish(self, request, body):
+        with self.db:
+            # A replay can report zero even when the original request was billed.
+            amount = None if body.get("replayed") else body["meta"]["billing"].get("amount")
+            self.db.execute("UPDATE pages SET cost=COALESCE(?,cost),response=? WHERE request=?",
+                            (None if amount is None else str(amount), json.dumps(body), request))
+
+
+def distinct(items, seen):
+    for item in items:
+        key = item.get("id")
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        yield item
+
+
 class Api:
+    journal = None
+
     def __init__(self, key: str, max_spend: Decimal, prices: dict[str, Decimal]):
         self.key, self.max_spend, self.prices = key, max_spend, prices
         self.calls: list[dict] = []
@@ -84,16 +149,23 @@ class Api:
 
     def call(self, capability: str, **params) -> dict:
         price = self.prices[capability]
-        if self.charged + price > self.max_spend:
+        if not self.journal and self.charged + price > self.max_spend:
             raise Budget(f"再拉一页就超过 --max-spend {usd(self.max_spend)}")
         params = {k: v for k, v in params.items() if v not in (None, "")}
+        token = str(uuid.uuid4())
+        if self.journal:
+            ref, token, saved = self.journal.start(capability, params, price)
+            if saved is not None:
+                print(f"Local replay: {capability} ($0 new)")
+                saved["meta"]["billing"]["amount"] = "0"
+                return saved
         request = Request(
             API + capability.replace(".", "/") + "?" + urlencode({**params, "view": "full"}),
             headers={
                 "Authorization": f"Bearer {self.key}",
                 "X-Source": SOURCE,
                 "User-Agent": SOURCE,
-                "Idempotency-Key": str(uuid.uuid4()),  # 同一页重试时带同一个，不会扣两次
+                "Idempotency-Key": token,
                 "X-Max-Price": str(price),
             },
         )
@@ -104,6 +176,8 @@ class Api:
             try:
                 with urlopen(request, timeout=120) as response:
                     body = json.load(response)
+                if self.journal:
+                    self.journal.finish(ref, body)
                 billing = body.get("meta", {}).get("billing") or {}
                 record.update(request_id=body.get("request_id"), charged=billing.get("amount") or "0")
                 self.calls.append(record)
@@ -199,46 +273,45 @@ def export(api: Api, bv: str, args) -> tuple[list[dict], dict, str | None]:
     raw: dict = {"video_bv": bv, "sort": args.sort, "comments": [], "replies": {}}
     stopped = None
     try:
-        cursor, page = None, 0
+        cursor, page, seen = None, 0, set()
         while args.all or page < args.pages:
             page += 1
             body = api.call(COMMENTS, id=bv, sort=args.sort, cursor=cursor)
-            items = body["data"]["items"]
+            items = list(distinct(body["data"]["items"], seen))
             raw["comments"] += items
             info = body.get("page") or {}
             print(f"  评论第 {page} 页：{len(items)} 条，扣费 {usd(Decimal(str(body['meta']['billing']['amount'])))}")
             for item in items:
-                rows.append(row(item, "comment"))
                 if args.replies and (item.get("metrics") or {}).get("comments"):
-                    rows += replies_of(api, bv, item, args, raw)
+                    replies_of(api, bv, item, args, raw)
             cursor = info.get("next_cursor")
-            if not info.get("has_more") or not cursor:
+            if info.get("has_more") and not cursor:
+                raise Stop("Missing cursor for the next page.")
+            if not info.get("has_more"):
                 break
     except Budget as reason:
         stopped = f"{reason}，停在这里"
     except Stop as reason:
         stopped = str(reason)
+    for item in raw["comments"]:
+        rows.append(row(item, "comment"))
+        rows.extend(row(reply, "reply") for reply in raw["replies"].get(item["id"], []))
     return rows, raw, stopped
 
 
-def replies_of(api: Api, bv: str, comment: dict, args, raw: dict) -> list[dict]:
-    found: list[dict] = []
+def replies_of(api: Api, bv: str, comment: dict, args, raw: dict) -> None:
+    seen = set()
     cursor = None
     for _ in range(args.reply_pages):
-        try:
-            body = api.call(REPLIES, id=comment["id"], post_id=bv, cursor=cursor)
-        except Stop as reason:
-            print(f"    回复 {comment['id']} 没拉到：{reason}", file=sys.stderr)
-            break
-        items = body["data"]["items"]
+        body = api.call(REPLIES, id=comment["id"], post_id=bv, cursor=cursor)
+        items = list(distinct(body["data"]["items"], seen))
         raw["replies"].setdefault(comment["id"], []).extend(items)
-        found += [row(item, "reply") for item in items]
         info = body.get("page") or {}
         cursor = info.get("next_cursor")
-        if not info.get("has_more") or not cursor:
+        if info.get("has_more") and not cursor:
+            raise Stop("Missing cursor for the next page.")
+        if not info.get("has_more"):
             break
-    print(f"    回复 {comment['id']}：{len(found)} 条")
-    return found
 
 
 # ---------- 没有 Key：预览 ----------
@@ -306,8 +379,9 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="另存一份接口原样的 JSON")
     parser.add_argument("--out", type=Path, default=Path("out"), help="输出目录（默认 out）")
     parser.add_argument("--dry-run", action="store_true", help="有 Key 也只看计划和花费，不调用")
+    parser.add_argument("--resume", action="store_true", help="save and reuse pages in --out from the first run")
     args = parser.parse_args()
-    if args.pages < 1 or args.reply_pages < 1 or args.max_spend <= 0:
+    if args.pages < 1 or args.reply_pages < 1 or not args.max_spend.is_finite() or args.max_spend <= 0:
         parser.error("--pages、--reply-pages 至少 1，--max-spend 要大于 0")
     videos = videos_from(args, parser)
 
@@ -321,12 +395,21 @@ def main() -> int:
         return 0
 
     api = Api(key, args.max_spend, prices)
+    if args.resume:
+        inputs = {k: v for k, v in vars(args).items() if k not in
+                  ("out", "max_spend", "json", "pages", "reply_pages", "all")}
+        if inputs.get("file"):
+            inputs["file"] = Path(args.file).read_text(encoding="utf-8")
+        try:
+            api.journal = Journal(args.out, [SOURCE, inputs], args.max_spend)
+        except Stop as error:
+            parser.error(str(error))
     failed = 0
     for n, bv in enumerate(videos, 1):
         print(f"[{n}/{len(videos)}] {bv}")
         try:
             rows, raw, stopped = export(api, bv, args)
-        except Fatal as reason:
+        except (KeyboardInterrupt, Fatal) as reason:
             print(f"停下：{reason}", file=sys.stderr)
             failed += 1
             break
@@ -337,9 +420,12 @@ def main() -> int:
             comments = sum(1 for r in rows if r["type"] == "comment")
             paths = save(bv, rows, raw, args.out, args.json)
             print(f"  评论 {comments} 条，回复 {len(rows) - comments} 条，存到 {', '.join(str(p) for p in paths)}")
-        if stopped and stopped.startswith("再拉一页"):
+        if stopped and (args.resume or stopped.startswith("再拉一页")):
             break
     print(f"调用 {len(api.calls)} 次，共扣费 {usd(api.charged)}。出错和超时不收费。")
+    if api.journal:
+        print("Checkpoint total including pending reservations: $", api.journal.total)
+        api.journal.db.close()
     return 1 if failed else 0
 
 
