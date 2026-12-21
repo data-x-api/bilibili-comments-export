@@ -130,6 +130,8 @@ git clone https://github.com/data-x-api/bilibili-comments-export && cd bilibili-
 python3 bili_comments.py https://www.bilibili.com/video/BV1ECeJ65EZS --pages 20 --replies --json
 ```
 
+After exporting with `--replies --json`, compare each top-level comment’s reported reply count with the number of replies saved under its ID, as in [our Bilibili test with 290 replies reported and 278 exported](https://dev.to/dataxapi/how-to-export-bilibili-comments-to-csv-and-keep-the-creators-replies-402n).
+
 Without a key it prints how many pages it would fetch, the most it could cost and where to get a key, and calls nothing. Columns: video BV, `comment`/`reply`, ID, what it replies to, time (Beijing and UTC), commenter name, ID and level, text, likes, reply count. [Try it in the browser, no install](https://dataxapi.com/tools/bilibili-comment-export/?ref=gh-bilibili-comments-export) · [Get a key (free trial)](https://dataxapi.com/signin/?ref=gh-bilibili-comments-export&button=gh-bilibili-comments-export) · [Endpoint docs](https://dataxapi.com/apis/bilibili/videos/comments/list/?ref=gh-bilibili-comments-export)
 
 ## 说明
