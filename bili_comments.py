@@ -26,7 +26,17 @@ from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class Stay(HTTPRedirectHandler):
+    """不跟跳转：urllib 跳到别的域名也会带着 Key。"""
+
+    def redirect_request(self, *_):
+        return None
+
+
+urlopen = build_opener(Stay).open
 
 API = "https://api.dataxapi.com/v1/"
 SOURCE = "gh-bilibili-comments-export"
